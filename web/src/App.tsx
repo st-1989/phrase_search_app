@@ -377,7 +377,7 @@ export default function App() {
         {showViews && hits!.length > 0 && view === "results" && (
           <>
             <div className="hint-row muted">
-              <kbd>↓</kbd> 結果へ <kbd>Enter</kbd> 全文 <kbd>Esc</kbd> 検索欄へ <kbd>1</kbd>–<kbd>4</kbd> 表示の切り替え
+              <kbd>↓</kbd> 結果へ <kbd>Enter</kbd> 全文 <kbd>r</kbd> レポート全体 <kbd>Esc</kbd> 検索欄へ <kbd>1</kbd>–<kbd>4</kbd> 表示の切り替え
             </div>
             <ResultList ref={listRef} table={table!} rows={sortedHits!} terms={d.terms} excl={d.exclList}
               context={settings.context} dim={stale} onExit={() => searchRef.current?.focus()} />

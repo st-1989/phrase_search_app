@@ -1,10 +1,11 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { PREV_RATING_COLUMN, RATING_CHANGE_COLUMN, SOURCE_COLUMN, YEAR_COLUMN, pieces, spansOf, type Table } from "../data";
 
 export type ResultListHandle = { focusFirst: () => void };
 
-/** 文の一覧（見えている行だけ描画）。↑↓/j k で移動、Enter で全文、Esc で onExit。 */
+/** 文の一覧（見えている行だけ描画）。↑↓/j k で移動、Enter で全文、r でレポート全体、Esc で onExit。 */
 export const ResultList = forwardRef<ResultListHandle, {
   table: Table;
   rows: Int32Array | number[];
@@ -18,6 +19,7 @@ export const ResultList = forwardRef<ResultListHandle, {
   const parentRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(-1);
   const [open, setOpen] = useState<Set<number>>(new Set());
+  const [report, setReport] = useState<number | null>(null);
 
   useEffect(() => {
     setActive(-1);
@@ -61,6 +63,9 @@ export const ResultList = forwardRef<ResultListHandle, {
     } else if ((e.key === "Enter" || e.key === " ") && active >= 0) {
       e.preventDefault();
       toggle(active);
+    } else if (e.key === "r" && active >= 0 && table.reportId) {
+      e.preventDefault();
+      setReport(rows[active]);
     } else if (e.key === "Escape") {
       setActive(-1);
       onExit?.();
@@ -93,13 +98,84 @@ export const ResultList = forwardRef<ResultListHandle, {
             >
               <Meta table={table} row={row} />
               <Snippet text={table.text[row]} terms={terms} excl={excl} context={context} full={isOpen} />
+              {isOpen && table.reportId && (
+                <button
+                  className="report-open"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setReport(row);
+                  }}
+                >
+                  レポート全体を見る（{table.reportRows(row)!.length}文）<kbd>r</kbd>
+                </button>
+              )}
             </article>
           );
         })}
       </div>
+      {report !== null && (
+        <ReportDialog table={table} row={report} terms={terms} excl={excl}
+          onClose={() => {
+            setReport(null);
+            parentRef.current?.focus({ preventScroll: true });
+          }} />
+      )}
     </div>
   );
 });
+
+/** 1つのレポート（発行体ID＋公表日が同じ行）の全文。開いた文を強調し、そこまでスクロールする。 */
+export function ReportDialog({ table, row, terms, excl, onClose }: {
+  table: Table; row: number; terms: string[]; excl: string[]; onClose: () => void;
+}) {
+  const rows = table.reportRows(row) ?? Int32Array.of(row);
+  const focusRef = useRef<HTMLSpanElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    focusRef.current?.scrollIntoView({ block: "center" });
+    boxRef.current?.focus({ preventScroll: true });
+  }, [row]);
+  const hitCount = useMemo(
+    () => Array.from(rows).filter((r) => spansOf(table.text[r], terms, excl).length > 0).length,
+    [table, rows, terms, excl],
+  );
+  return createPortal(
+    <div className="report-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={boxRef}
+        className="report-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="レポート全体"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") onClose();
+        }}
+      >
+        <div className="report-head">
+          <Meta table={table} row={row} />
+          <button className="icon-btn" onClick={onClose} aria-label="閉じる" title="閉じる（Esc）">✕</button>
+        </div>
+        <div className="report-sub muted">{rows.length}文 · 一致 {hitCount}文</div>
+        <div className="report-body">
+          {Array.from(rows, (r) => {
+            const text = table.text[r];
+            const p = pieces(text, spansOf(text, terms, excl), 0, true);
+            return (
+              <span key={r} ref={r === row ? focusRef : undefined} className={"report-sent" + (r === row ? " here" : "")}>
+                {p.pieces.map((x, i) =>
+                  x.term < 0 ? <span key={i}>{x.s}</span> : <mark key={i} className={"t" + x.term}>{x.s}</mark>,
+                )}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 function Meta({ table, row }: { table: Table; row: number }) {
   const g = (c: string) => {

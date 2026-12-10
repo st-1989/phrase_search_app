@@ -93,6 +93,21 @@ details.result-card > summary:hover {
   font-weight: 600;
 }
 
+.report-card {
+  margin-top: 0.4rem;
+}
+
+details.report-card > summary {
+  cursor: pointer;
+  color: #3554c8;
+  font-size: 0.9rem;
+}
+
+.report-sent.here {
+  background: rgba(53, 84, 200, 0.12);
+  box-shadow: inset 0 -2px 0 #3554c8;
+}
+
 .full-text {
   margin-top: 0.4rem;
   padding: 0.5rem 0.8rem;
@@ -297,6 +312,43 @@ def build_full_text(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(parts)
 
 
+def report_html_map(df: pd.DataFrame, positions, queries, excl: tuple = ()) -> dict[int, str]:
+    """positions（行の位置）ごとに、同じレポート（発行体ID＋公表日）の全文を開く <details> の HTML を返す。
+
+    レポートの文は元の並びで出し、検索語をハイライトし、その行の文に印を付ける。レポートを識別できなければ空。
+    """
+    cols = report_key_columns(df)
+    positions = [int(p) for p in positions]
+    if not cols or not positions:
+        return {}
+    id_col, date_col = (df[c] for c in cols)
+    # 表示する行の発行体だけに絞ってから、発行体ID＋公表日でまとめる（巨大データでも軽くするため）
+    ids = id_col.iloc[positions].unique()
+    cand = np.flatnonzero(id_col.isin(ids).to_numpy())
+    key_of = lambda pos_arr: (id_col.iloc[pos_arr].astype(str).to_numpy(), date_col.iloc[pos_arr].astype(str).to_numpy())
+    a, b = key_of(cand)
+    groups: dict[tuple, list[int]] = {}
+    for pos, k1, k2 in zip(cand, a, b):
+        groups.setdefault((k1, k2), []).append(int(pos))
+    a, b = key_of(positions)
+    texts = df[text_column]
+    out = {}
+    for pos, k1, k2 in zip(positions, a, b):
+        rows = groups.get((k1, k2), [pos])
+        parts, n_hit = [], 0
+        for r in rows:
+            text = str(texts.iloc[r])
+            masked = mask_excluded(text, excl)
+            spans = [sp for q in queries for sp in find_all_literal(masked, q)]
+            n_hit += bool(spans)
+            parts.append(f'<span class="report-sent{" here" if r == pos else ""}">{build_full_text(text, spans)}</span>')
+        out[pos] = (
+            f'<details class="report-card"><summary>レポート全体を見る（{len(rows):,}文・一致 {n_hit:,}文）</summary>'
+            f'<div class="full-text">{"".join(parts)}</div></details>'
+        )
+    return out
+
+
 # ---- ユーザー別の検索履歴（JSONファイルに保存。.gitignore 済み） ----
 HISTORY_PATH = APP_DIR / ".search_history.json"
 HISTORY_LIMIT = 200   # 1ユーザーあたりの保存件数
@@ -467,6 +519,8 @@ def exact_search(
 ) -> list[dict]:
     """ヒットした上位 max_results 件だけ Python でスパン計算・HTML 化する（全ての検索語をハイライト）。"""
     subset = sort_hits(df[hit]).head(max_results)
+    # 元の行の位置（レポート全体の表示に使う）
+    sub_pos = df.index.get_indexer(subset.index) if df.index.is_unique else None
     results = []
     for pos in range(len(subset)):
         row = subset.iloc[pos]
@@ -482,8 +536,12 @@ def exact_search(
                 "spans": spans,
                 "snippet": build_snippet(text, spans, context_chars=context_chars),
                 "count": len(spans),
+                "pos": None if sub_pos is None else int(sub_pos[pos]),
             }
         )
+    reports = report_html_map(df, [r["pos"] for r in results if r["pos"] is not None], queries, excl)
+    for r in results:
+        r["report"] = reports.get(r["pos"], "")
     return results
 
 
@@ -862,7 +920,7 @@ def term_context_view(df: pd.DataFrame, units: Units, unit_ids: np.ndarray, toke
         return
     keys = list(queries) + [term]
     texts = df[text_column]
-    cards, shown = [], 0
+    cards, shown, card_pos = [], 0, []
     for u in sel:
         rows = units.order[units.starts[u]: units.starts[u] + units.counts[u]]
         for pos in sorted(rows):
@@ -876,6 +934,7 @@ def term_context_view(df: pd.DataFrame, units: Units, unit_ids: np.ndarray, toke
             if shown >= max_results:
                 break
             shown += 1
+            card_pos.append(int(pos))
             cards.append(
                 f"""
                 <details class="result-card">
@@ -884,11 +943,14 @@ def term_context_view(df: pd.DataFrame, units: Units, unit_ids: np.ndarray, toke
                     <div class="result-text">{build_snippet(text, spans, context_chars=context_chars)}</div>
                   </summary>
                   <div class="full-text">{build_full_text(text, spans)}</div>
+                  {{report}}
                 </details>
                 """
             )
         if shown >= max_results:
             break
+    reports = report_html_map(df, card_pos, keys, excl)
+    cards = [c.replace("{report}", reports.get(p, "")) for c, p in zip(cards, card_pos)]
     st.caption(f"この語を含む{unit_name} {len(sel):,} 件のうち、{shown:,} 件の文を表示（文章をクリックで全文表示）。")
     st.html("".join(cards))
 
@@ -1368,6 +1430,7 @@ def search_section(df: pd.DataFrame, dataset: str, user: str | None) -> None:
                 <div class="result-text">{result['snippet']}</div>
               </summary>
               <div class="full-text">{build_full_text(result['text'], result['spans'])}</div>
+              {result['report']}
             </details>
             """
         )

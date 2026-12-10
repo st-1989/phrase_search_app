@@ -27,7 +27,7 @@ function runtime() {
     setTimeout: (fn, ms) => ms > 10 ? 0 : setTimeout(fn, ms), clearTimeout,
   });
   vm.runInContext(source, context);
-  const api = vm.runInContext("({ S, buildTable, findHits, analyzeTerms, syncExploration, exploreTerm, goToTermStep, renderTerms, renderTermContext, recomputeMask, renderTermTrail, normalizeTermSettings })", context);
+  const api = vm.runInContext("({ S, reportRows, buildReportsMarkdown, buildTable, findHits, analyzeTerms, syncExploration, exploreTerm, goToTermStep, renderTerms, renderTermContext, recomputeMask, renderTermTrail, normalizeTermSettings })", context);
   const cols = {
     "本文": ["強固 財務基盤 維持 安定", "強固 財務基盤 維持 安定", "強固 需要 回復",
       "財務基盤 流動性 維持", "強固 財務基盤 維持 安定", "強固 財務基盤 見通し",
@@ -163,4 +163,23 @@ test("HTML単体の探索履歴は入力をHTMLとして実行せず、保存設
   assert.ok(!r.element("termTrail").innerHTML.includes("<img"));
   assert.deepEqual(values(r.normalizeTermSettings({ unit: "invalid", minCount: -5, topN: 9999, rankBy: "invalid" })),
     { unit: "report", rankBy: "count", minCount: 1, topN: 500 });
+});
+
+test("HTML単体のレポート全体は、発行体ID＋公表日が同じ行を元の並びで返す", () => {
+  const r = runtime();
+  assert.deepEqual(Array.from(r.reportRows(1)), [0, 1, 2]);
+  assert.deepEqual(Array.from(r.reportRows(5)), [5]); // 同じ発行体でも公表日が違えば別のレポート
+  assert.deepEqual(Array.from(r.reportRows(7)), [6, 7]);
+});
+
+test("HTML単体のMarkdown出力は、一致したレポートごとに全文を1回だけ載せ、一致語を太字にする", () => {
+  const r = runtime();
+  const hits = r.findHits(["流動性"], "row", []);
+  const md = r.buildReportsMarkdown(hits, ["流動性"]);
+  const sections = md.split("\n## ").slice(1);
+  assert.equal(sections.length, 2); // Y（1文）と M（2文のうち1文が一致）
+  assert.match(md, /レポート: 2 件（一致した文 2 件）/);
+  const m = sections.find((x) => x.includes("発行体ID: M"));
+  assert.match(m, /一致した文: 1 \/ 2/);
+  assert.match(m, /強固 維持財務基盤 \*\*流動性\*\*/); // 同じレポートの一致しない文も含む
 });

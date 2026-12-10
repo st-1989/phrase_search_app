@@ -104,6 +104,25 @@ export class Table {
     return out;
   }
 
+  private reportIndex: Int32Array[] | null = null;
+
+  /** row と同じレポートの行（元の並び＝文の順）。レポートを識別できなければ null。 */
+  reportRows(row: number): Int32Array | null {
+    const rid = this.reportId;
+    if (!rid) return null;
+    if (!this.reportIndex) {
+      let m = -1;
+      for (let i = 0; i < this.n; i++) if (rid[i] > m) m = rid[i];
+      const counts = new Int32Array(m + 1);
+      for (let i = 0; i < this.n; i++) counts[rid[i]]++;
+      const idx = Array.from(counts, (c) => new Int32Array(c));
+      const fill = new Int32Array(counts.length);
+      for (let i = 0; i < this.n; i++) idx[rid[i]][fill[rid[i]]++] = i;
+      this.reportIndex = idx;
+    }
+    return this.reportIndex[rid[row]];
+  }
+
   /** 絞り込みの選択肢（格付は AAA→D、変化は 引き上げ→… の順、それ以外は文字順）。 */
   options(col: string): Value[] {
     const c = this.cols[col];

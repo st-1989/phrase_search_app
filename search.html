@@ -166,6 +166,8 @@ kbd {
   padding: 0.9rem 0.2rem 0.4rem; border-bottom: 1px solid var(--border); font-size: 0.9em;
 }
 .status .big { font-size: 1.35em; }
+.status .export { margin-left: 0.6rem; font-size: 0.82em; color: var(--accent); white-space: nowrap; }
+.status .export:hover { text-decoration: underline; }
 .status .pill { margin-left: 0.5rem; font-size: 0.8em; padding: 0.05rem 0.55rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .status .hint { font-size: 0.78em; color: var(--muted); display: inline-flex; gap: 0.35rem; align-items: center; }
 .file-list { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; margin: 0.6rem 0 0; font-size: 0.85em; color: var(--muted); }
@@ -195,6 +197,22 @@ kbd {
 mark { color: var(--hit); background: transparent; font-weight: 700; border-radius: 3px; padding: 0 1px; }
 /* 2語目は赤字のまま、薄い下地で語を見分ける */
 mark.t1 { background: var(--mark1); }
+
+/* ---- レポート全体 ---- */
+.report-open { margin-top: 0.45rem; font-size: 0.82em; color: var(--accent); display: inline-flex; gap: 0.4rem; align-items: center; }
+.report-open:hover { text-decoration: underline; }
+dialog.report-dialog {
+  width: min(52rem, calc(100% - 2rem)); max-height: 92vh; margin: 4vh auto auto; padding: 0; border: 0; border-radius: 12px;
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow); font: inherit;
+}
+dialog.report-dialog[open] { display: flex; flex-direction: column; }
+dialog.report-dialog::backdrop { background: rgba(0, 0, 0, 0.32); }
+.report-head { display: flex; gap: 0.6rem; align-items: flex-start; padding: 1rem 1.2rem 0; }
+.report-head .meta { flex: 1; }
+.report-sub { padding: 0 1.2rem 0.6rem; font-size: 0.8em; border-bottom: 1px solid var(--border); }
+.report-body { overflow-y: auto; padding: 1rem 1.2rem 1.4rem; line-height: 1.9; word-break: break-word; }
+.report-sent { white-space: pre-wrap; }
+.report-sent.here { background: var(--active); box-shadow: inset 0 -2px 0 var(--accent); }
 
 /* ---- 読み込み・最近の検索・空の状態 ---- */
 .dropzone {
@@ -354,6 +372,7 @@ progress { width: 100%; height: 0.4rem; margin-top: 0.4rem; accent-color: var(--
     </section>
 
     <div class="results hidden" id="results" tabindex="0" aria-label="検索結果"><div class="sizer" id="sizer"></div></div>
+    <dialog class="report-dialog" id="reportDialog" aria-label="レポート全体"></dialog>
     <div id="recent"></div>
   </main>
 </div>
@@ -1456,7 +1475,7 @@ function renderTermContext() {
     + `<p class="term-caption">この語を含む ${fmt(count)} ${result.isReport ? "レポート" : "文"}・${fmt(rows.length)} 文。${fmt(Math.min(rows.length, x.contextLimit))} 文を表示。文章を開くと全文を表示します。</p><div class="term-examples">`
     + Array.from(rows.slice(0, x.contextLimit), (row) => {
       const text = S.table.text[row], spans = spansOf(text, terms, S.excl);
-      return `<details class="term-example"><summary>${metaHtml(row)}${snippetHtml(text, spans, S.settings.context, false)}</summary>${snippetHtml(text, spans, S.settings.context, true)}</details>`;
+      return `<details class="term-example"><summary>${metaHtml(row)}${snippetHtml(text, spans, S.settings.context, false)}</summary>${snippetHtml(text, spans, S.settings.context, true)}${reportButtonHtml(row)}</details>`;
     }).join("") + "</div>" + (rows.length > x.contextLimit ? '<button class="link" data-more-context>さらに100文を表示</button>' : "");
 }
 
@@ -1526,7 +1545,65 @@ function fillCard(el, i, row) {
   const isOpen = V.open.has(i);
   el.className = "card" + (i === V.active ? " active" : "") + (isOpen ? " open" : "");
   const text = S.table.text[row];
-  el.innerHTML = metaHtml(row) + snippetHtml(text, spansOf(text, S.terms, S.excl), S.settings.context, isOpen);
+  el.innerHTML = metaHtml(row) + snippetHtml(text, spansOf(text, S.terms, S.excl), S.settings.context, isOpen)
+    + (isOpen ? reportButtonHtml(row) : "");
+}
+
+/* ---- レポート全体（発行体ID＋公表日が同じ行をすべて、元の並びで） ---- */
+function reportRows(row) {
+  const t = S.table;
+  if (!t || !t.reportIds) return null;
+  if (!t.reportIndex) {
+    const rid = t.reportIds, counts = new Int32Array(t.nReports);
+    for (let i = 0; i < t.n; i++) counts[rid[i]]++;
+    const idx = Array.from(counts, (c) => new Int32Array(c)), fill = new Int32Array(t.nReports);
+    for (let i = 0; i < t.n; i++) idx[rid[i]][fill[rid[i]]++] = i;
+    t.reportIndex = idx;
+  }
+  return t.reportIndex[t.reportIds[row]];
+}
+
+function reportButtonHtml(row) {
+  const rows = reportRows(row);
+  return rows ? `<button class="report-open" data-report="${row}">レポート全体を見る（${fmt(rows.length)}文）<kbd>r</kbd></button>` : "";
+}
+
+/** terms: ハイライトする語（省略時は検索欄の語）。 */
+function openReport(row, terms = S.terms) {
+  const rows = reportRows(row);
+  if (!rows) return;
+  const dlg = $("reportDialog");
+  let hits = 0;
+  const body = Array.from(rows, (r) => {
+    const text = S.table.text[r], spans = spansOf(text, terms, S.excl);
+    if (spans.length) hits++;
+    let html = "", cur = 0;
+    for (const [s, e, ti] of spans) {
+      if (s > cur) html += esc(text.slice(cur, s));
+      html += `<mark class="t${ti}">${esc(text.slice(s, e))}</mark>`;
+      cur = e;
+    }
+    html += esc(text.slice(cur));
+    return `<span class="report-sent${r === row ? " here" : ""}">${html}</span>`;
+  }).join("");
+  dlg.innerHTML = `<div class="report-head">${metaHtml(row)}<button class="icon-btn" data-close-report aria-label="閉じる" title="閉じる（Esc）">✕</button></div>`
+    + `<div class="report-sub muted">${fmt(rows.length)}文 · 一致 ${fmt(hits)}文</div><div class="report-body" tabindex="-1">${body}</div>`;
+  dlg.returnFocus = document.activeElement;
+  dlg.showModal();
+  dlg.querySelector(".report-body").focus({ preventScroll: true });
+  const here = dlg.querySelector(".report-sent.here");
+  if (here) here.scrollIntoView({ block: "center" });
+}
+
+function initReportDialog() {
+  const dlg = $("reportDialog");
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg || e.target.closest("[data-close-report]")) dlg.close();
+  });
+  dlg.addEventListener("keydown", (e) => e.stopPropagation());
+  dlg.addEventListener("close", () => {
+    if (dlg.returnFocus && dlg.returnFocus.isConnected) dlg.returnFocus.focus({ preventScroll: true });
+  });
 }
 
 /** 描画した行の高さを測り、ずれていれば全体を再配置する（見えている先頭行が動かないよう補正する）。 */
@@ -1610,6 +1687,7 @@ function initResults() {
     const card = e.target.closest("article.card");
     if (!card) return;
     const i = Number(card.dataset.i);
+    if (e.target.closest("[data-report]")) { vSetActive(i); openReport(V.hits[i]); return; }
     vSetActive(i);
     vToggle(i);
   });
@@ -1624,6 +1702,9 @@ function initResults() {
     } else if ((e.key === "Enter" || e.key === " ") && V.active >= 0) {
       e.preventDefault();
       vToggle(V.active);
+    } else if (e.key === "r" && V.active >= 0 && S.table.reportIds) {
+      e.preventDefault();
+      openReport(V.hits[V.active]);
     } else if (e.key === "Escape") {
       vSetActive(-1);
       $("q").focus();
@@ -1635,6 +1716,118 @@ function initResults() {
 /* =====================================================================
  * 画面の更新
  * ===================================================================== */
+/* ---- 検索に一致したレポートの全文を Markdown で保存 ---- */
+function countReports(hits) {
+  const rid = S.table.reportIds;
+  if (!rid) return hits.length;
+  const seen = new Set();
+  for (const row of hits) seen.add(rid[row]);
+  return seen.size;
+}
+
+/** Markdown の記号として読まれる文字をエスケープする（全角の【】などはそのまま）。 */
+function mdEscape(text) {
+  return String(text).replace(/[\\`*_\[\]<>|#]/g, (c) => "\\" + c);
+}
+
+/** 一致箇所を **太字** にした1文。 */
+function mdSentence(text, terms) {
+  const spans = spansOf(text, terms, S.excl);
+  let out = "", cur = 0;
+  for (const [s, e] of spans) {
+    if (s > cur) out += mdEscape(text.slice(cur, s));
+    out += `**${mdEscape(text.slice(s, e))}**`;
+    cur = e;
+  }
+  return out + mdEscape(text.slice(cur));
+}
+
+function filterSummary() {
+  const parts = [];
+  if (S.filters.year) parts.push(`年 ${S.filters.year[0]}〜${S.filters.year[1]}`);
+  for (const c of FILTER_COLUMNS) {
+    const v = S.filters.sel[c];
+    if (v && v.size) parts.push(`${FILTER_LABELS[c]}: ${[...v].join("、")}`);
+  }
+  return parts.join(" / ");
+}
+
+/** 検索の一致を含むレポート（識別できなければ一致した文）を、結果の並び順で Markdown にする。 */
+function buildReportsMarkdown(hits = S.hits, terms = S.terms) {
+  const t = S.table, c = t.cols;
+  const g = (col, row) => (c[col] ? c[col][row] || "" : "");
+  const byReport = !!t.reportIds;
+  const units = [];  // [代表の行, その単位の行の一覧]
+  if (byReport) {
+    const seen = new Set();
+    for (const row of hits) {
+      const id = t.reportIds[row];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      units.push([row, reportRows(row)]);
+    }
+  } else {
+    for (const row of hits) units.push([row, [row]]);
+  }
+  const hitSet = new Set(hits);
+  const mode = MODES.find((m) => m.id === effectiveMode());
+  const now = new Date();
+  const head = [
+    "# 検索結果のレポート全文",
+    "",
+    `- 検索語: ${terms.map((q) => `「${mdEscape(q)}」`).join("・")}${terms.length >= 2 && mode ? `（${mode.label}）` : ""}`,
+  ];
+  if (S.excl.length) head.push(`- 除外フレーズ: ${S.excl.map((q) => `「${mdEscape(q)}」`).join("・")}`);
+  const filters = filterSummary();
+  if (filters) head.push(`- 絞り込み: ${mdEscape(filters)}`);
+  head.push(`- データ: ${mdEscape(S.files.map((f) => f.name).join(" ＋ "))}`);
+  head.push(`- ${byReport ? "レポート" : "文"}: ${fmt(units.length)} 件（一致した文 ${fmt(hits.length)} 件）`);
+  head.push(`- 出力: ${now.toLocaleString("ja-JP")}`);
+  if (byReport) head.push("", "一致した語は **太字** にしています。各レポートの全文は、絞り込みに関係なくそのレポートの全行を元の並びで載せています。");
+
+  const body = units.map(([row, rows], i) => {
+    const rating = [g(RATING_COLUMN, row), g("格付の方向性(業務)", row)].filter(Boolean).join(" ");
+    const date = g("公表日(業務)", row) || g("公表日(CDEX)", row);
+    const title = [g("発行体名(CDEX)", row) || g("発行体名(業務)", row) || g("発行体ID(業務)", row), date, rating].filter(Boolean);
+    const change = g(RATING_CHANGE_COLUMN, row);
+    const info = [
+      ["発行体ID", g("発行体ID(業務)", row)], ["年", g(YEAR_COLUMN, row)], ["業種", g("業種(業務)", row)],
+      ["格付アクション", g("格付アクション(業務)", row)],
+      ["格付の変化", change === "引き上げ" || change === "引き下げ" ? `${change}（${g(PREV_RATING_COLUMN, row)} → ${g(RATING_COLUMN, row)}）` : change],
+      ["方向性の変化", g(OUTLOOK_CHANGE_COLUMN, row)], ["担当", g("担当アナリスト(CDEX)", row)], ["タグ", g("タグ", row)],
+      ["ファイル", g(SOURCE_COLUMN, row)],
+    ].filter(([, v]) => v).map(([k, v]) => `${k}: ${mdEscape(v)}`);
+    const matched = Array.from(rows).filter((r) => hitSet.has(r)).length;
+    if (byReport) info.push(`一致した文: ${fmt(matched)} / ${fmt(rows.length)}`);
+    // 【格付理由】などの見出しで始まる文の前で段落を分ける
+    const paras = [];
+    for (const r of rows) {
+      const text = String(t.text[r] || "");
+      const sentence = mdSentence(text, terms);
+      if (!paras.length || /^\s*【/.test(text)) paras.push(sentence);
+      else paras[paras.length - 1] += sentence;
+    }
+    return [`## ${i + 1}. ${mdEscape(title.join("｜"))}`, "", info.join(" · "), "", paras.join("\n\n")].join("\n");
+  });
+  return head.join("\n") + "\n\n---\n\n" + body.join("\n\n---\n\n") + "\n";
+}
+
+function exportReportsMarkdown() {
+  if (!S.table || !S.hits || !S.hits.length) return;
+  const md = buildReportsMarkdown();
+  const now = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  const name = `レポート全文_${S.terms.join("_").replace(/[\\/:*?"<>|\s]+/g, "-").slice(0, 40)}_${stamp}.md`;
+  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function renderStatus() {
   let body;
   if (S.error) body = `<span class="error">${esc(S.error)}</span>`;
@@ -1644,9 +1837,11 @@ function renderStatus() {
   else {
     const m = MODES.find((x) => x.id === effectiveMode());
     const pill = S.terms.length === 2 && m ? `<span class="pill">${esc(m.label)}</span>` : "";
-    const hint = S.hits.length && S.view === "results" ? '<span class="spacer"></span><span class="hint"><kbd>↓</kbd> 結果へ <kbd>Enter</kbd> 全文 <kbd>Esc</kbd> 検索欄へ</span>' : "";
+    const hint = S.hits.length && S.view === "results" ? '<span class="spacer"></span><span class="hint"><kbd>↓</kbd> 結果へ <kbd>Enter</kbd> 全文 <kbd>r</kbd> レポート全体 <kbd>Esc</kbd> 検索欄へ</span>' : "";
     body = (S.view === "terms" ? '<span class="muted">検索欄の一致：</span>' : "")
-      + `<b class="num big">${fmt(S.hits.length)}</b><span class="muted"> 件 / ${fmt(S.pool)} 行</span>${pill}${hint}`
+      + `<b class="num big">${fmt(S.hits.length)}</b><span class="muted"> 件 / ${fmt(S.pool)} 行</span>${pill}`
+      + (S.hits.length ? `<button class="export" data-export-md title="一致した文を含むレポートの全文を、1つの Markdown ファイルに保存します">${S.table.reportIds ? `レポート全文を Markdown で保存（${fmt(countReports(S.hits))}件）` : "一致した文を Markdown で保存"}</button>` : "")
+      + hint
       + (S.hits.length === 0 && S.view === "results" ? '<span class="muted"> — 完全一致する句は見つかりませんでした</span>' : "");
   }
   $("status").innerHTML = body;
@@ -1928,6 +2123,10 @@ function initUi() {
     if (button.dataset.explore) exploreTerm(S.exploration.selected, button.dataset.explore);
     else if (button.hasAttribute("data-close-context")) { S.exploration.selected = ""; renderTermTable(); renderTermContext(); }
     else if (button.hasAttribute("data-more-context")) { S.exploration.contextLimit += 100; renderTermContext(); }
+    else if (button.dataset.report) {
+      const cur = S.exploration.steps[S.exploration.steps.length - 1];
+      openReport(Number(button.dataset.report), [...cur.terms, S.exploration.selected]);
+    }
   });
 
   // 検索欄
@@ -2037,6 +2236,8 @@ function initUi() {
   });
 
   initResults();
+  initReportDialog();
+  $("status").addEventListener("click", (e) => { if (e.target.closest("[data-export-md]")) exportReportsMarkdown(); });
 }
 
 (async function main() {
